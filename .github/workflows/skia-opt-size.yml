@@ -114,6 +114,11 @@ jobs:
           fetch_exact compixel.jar 157453e9a7c4d1316ce8b7381cb35cf39724bbea9154d0cd56f8c8d902f3d18a https://maven.wintercogs.com/releases/dev/compixel/compixel-runtime/1.4.0/compixel-runtime-1.4.0.jar
           unzip -p compixel.jar META-INF/jarjar/org.jetbrains.kotlinx.atomicfu-jvm-0.28.0.jar > atomicfu.jar
           test -s atomicfu.jar
+          get_central solid-linux-arm64.jar "jetbrains/skiko/skiko-awt-runtime-linux-arm64/0.156.1/skiko-awt-runtime-linux-arm64-0.156.1.jar" afd24c50fd255e0721abc89de6f08c5ede9b721e8ca10f4ff76e9e537e5ace73
+          get_central solid-macos-arm64.jar "jetbrains/skiko/skiko-awt-runtime-macos-arm64/0.156.1/skiko-awt-runtime-macos-arm64-0.156.1.jar" 892296e5c988a3a8b75925d7e83e50b2f307811423b0a643baddcdce892fc1d5
+          get_central solid-macos-x64.jar "jetbrains/skiko/skiko-awt-runtime-macos-x64/0.156.1/skiko-awt-runtime-macos-x64-0.156.1.jar" 488e005f5ba12ab1e14f49ee76fbe9370294b72afc7522b3899c7702cc832868
+          get_central solid-windows-arm64.jar "jetbrains/skiko/skiko-awt-runtime-windows-arm64/0.156.1/skiko-awt-runtime-windows-arm64-0.156.1.jar" 57534f6f4141d186cae490e9a27a13d59956a751cb331844d6e7637d2c9e22fb
+          get_central solid-windows-x64.jar "jetbrains/skiko/skiko-awt-runtime-windows-x64/0.156.1/skiko-awt-runtime-windows-x64-0.156.1.jar" ee603f10737bad9bd373418b60b34f649ef1a3d36b013915220f872b1c1c37ef
           get_central ecj.jar "eclipse/jdt/ecj/3.40.0/ecj-3.40.0.jar" 05cc22a24e7982970f63a405fc6c820bc80b806f27f3c5a6236fc475f8f7152b
           get_central xz-java.jar "tukaani/xz/1.10/xz-1.10.jar" 95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888
           fetch_exact SkikoNatives.java 4887600d7be153ab7cd1acfc3939e34f427bc3ede0861a1ded91c35ed900a936 \
@@ -130,6 +135,7 @@ jobs:
           test -x "$(command -v taskset)"
           dpkg-deb -x fonts.deb pinned-fonts
           bash lab-source/stock-loader/ci.sh prepare
+          python3 lab-source/solid-pack/pack.py prepare
       - name: Build Skia-owned sources with -Os and retain both GPU extensions
         working-directory: skia
         run: |
@@ -251,6 +257,9 @@ jobs:
           echo "Single-library XZ (-6 -T1), published official vs rebuilt -Os. Not a matched -O3/-Os comparison or six-platform pack." | tee -a "$GITHUB_STEP_SUMMARY"
           xz --version | tee -a "$GITHUB_STEP_SUMMARY"
           wc -c official/lib.xz candidate/lib.xz | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure matched six-platform solid archives
+        timeout-minutes: 25
+        run: python3 lab-source/solid-pack/pack.py compare candidate/libskiko-linux-x64.so
       - name: Compare exports and test both libraries through Compixel
         run: |
           set -euo pipefail
