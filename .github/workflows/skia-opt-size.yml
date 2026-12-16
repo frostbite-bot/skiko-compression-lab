@@ -80,6 +80,40 @@ jobs:
             $(pkg-config --cflags dbus-1) native-sdk-check.cc -o native-sdk-check.so \
             -L"$JAVA_HOME/lib" -ljawt -lGL -lX11 -lfontconfig
           readelf -d native-sdk-check.so | grep -F 'libjawt.so'
+      - name: Fetch and verify pinned comparison inputs before building Skia
+        run: |
+          set -euo pipefail
+          fetch_exact() {
+            local output="$1" expected="$2" url status
+            shift 2
+            for url in "$@"; do
+              echo "Fetching $output from $url"
+              if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 \
+                --max-time 75 --retry 1 --retry-delay 3 --retry-max-time 85 "$url" -o "$output.part"; then
+                printf '%s  %s\n' "$expected" "$output.part" | sha256sum -c - || return 1
+                mv "$output.part" "$output" || return 1
+                return 0
+              else
+                status=$?
+                echo "Fetch failed (curl exit $status); trying next source if configured" >&2
+              fi
+            done
+            echo "No source available for $output" >&2
+            return 1
+          }
+          get_central() {
+            local output="$1" path="$2" expected="$3"
+            fetch_exact "$output" "$expected" \
+              "https://repo.maven.apache.org/maven2/org/jetbrains/$path" \
+              "https://cache-redirector.jetbrains.com/repo.maven.apache.org/maven2/org/jetbrains/$path" \
+              "https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/$path"
+          }
+          get_central official.jar "skiko/skiko-awt-runtime-linux-x64/0.156.1/skiko-awt-runtime-linux-x64-0.156.1.jar" 974151100edae274eef5becf21412f1fc4c0574a8af2328ef73f744c91529b30
+          get_central kotlin.jar "kotlin/kotlin-stdlib/2.4.10/kotlin-stdlib-2.4.10.jar" 4ec0293bc3751423b203f1d8493251c57c42e73eb6377a6b8560d0974ff0a6df
+          get_central coroutines.jar "kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar" 5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd
+          fetch_exact compixel.jar 157453e9a7c4d1316ce8b7381cb35cf39724bbea9154d0cd56f8c8d902f3d18a https://maven.wintercogs.com/releases/dev/compixel/compixel-runtime/1.4.0/compixel-runtime-1.4.0.jar
+          unzip -p compixel.jar META-INF/jarjar/org.jetbrains.kotlinx.atomicfu-jvm-0.28.0.jar > atomicfu.jar
+          test -s atomicfu.jar
       - name: Build Skia-owned sources with -Os and retain both GPU extensions
         working-directory: skia
         run: |
@@ -181,20 +215,30 @@ jobs:
           cp "${artifacts[0]}" ../../candidate.jar
           sha256sum "${artifacts[0]}"
           unzip -l "${artifacts[0]}"
-      - name: Compare with official runtime and test both libraries through Compixel
+      - name: Verify native checksums and measure Linux x64 size before smoke
         run: |
           set -euo pipefail
           export LC_ALL=C
-          central=https://repo.maven.apache.org/maven2/org/jetbrains
-          get() {
-            curl -fsSL --retry 3 --max-time 180 "$2" -o "$1"
-            echo "$3  $1" | sha256sum -c -
-          }
-          get official.jar "$central/skiko/skiko-awt-runtime-linux-x64/0.156.1/skiko-awt-runtime-linux-x64-0.156.1.jar" 974151100edae274eef5becf21412f1fc4c0574a8af2328ef73f744c91529b30
-          get kotlin.jar "$central/kotlin/kotlin-stdlib/2.4.10/kotlin-stdlib-2.4.10.jar" 4ec0293bc3751423b203f1d8493251c57c42e73eb6377a6b8560d0974ff0a6df
-          get coroutines.jar "$central/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar" 5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd
-          get compixel.jar https://maven.wintercogs.com/releases/dev/compixel/compixel-runtime/1.4.0/compixel-runtime-1.4.0.jar 157453e9a7c4d1316ce8b7381cb35cf39724bbea9154d0cd56f8c8d902f3d18a
-          unzip -p compixel.jar META-INF/jarjar/org.jetbrains.kotlinx.atomicfu-jvm-0.28.0.jar > atomicfu.jar
+          lib=libskiko-linux-x64.so
+          for side in official candidate; do
+            mkdir "$side"
+            unzip -p "$side.jar" "$lib" > "$side/$lib"
+            echo "$(unzip -p "$side.jar" "$lib.sha256")  $side/$lib" | sha256sum -c -
+            sha256sum "$side/$lib"
+          done
+          wc -c official.jar candidate.jar official/"$lib" candidate/"$lib" | tee -a "$GITHUB_STEP_SUMMARY"
+          for side in official candidate; do
+            time xz -6 -T1 -c "$side/$lib" > "$side/lib.xz"
+            recovered="$(time xz -dc "$side/lib.xz" | sha256sum)"
+            test "$recovered" = "$(sha256sum < "$side/$lib")"
+          done
+          echo "Single-library XZ (-6 -T1), published official vs rebuilt -Os. Not a matched -O3/-Os comparison or six-platform pack." | tee -a "$GITHUB_STEP_SUMMARY"
+          xz --version | tee -a "$GITHUB_STEP_SUMMARY"
+          wc -c official/lib.xz candidate/lib.xz | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare exports and test both libraries through Compixel
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
           cp=.:compixel.jar:kotlin.jar:coroutines.jar:atomicfu.jar
           cat > Smoke.java <<'JAVA'
           import androidx.compose.ui.graphics.SkiaGraphicsContext;
@@ -234,10 +278,6 @@ jobs:
           javac -proc:none -cp "$cp" Smoke.java
           lib=libskiko-linux-x64.so
           for side in official candidate; do
-            mkdir "$side"
-            unzip -p "$side.jar" "$lib" > "$side/$lib"
-            echo "$(unzip -p "$side.jar" "$lib.sha256")  $side/$lib" | sha256sum -c -
-            sha256sum "$side/$lib"
             nm -D --defined-only --format=posix "$side/$lib" | awk '{print $1}' | sort -u > "$side/exports"
             grep -E '^(Java_|JNI_)' "$side/exports" > "$side/jni"
             readelf -d "$side/$lib" | grep -E 'NEEDED|SONAME'
@@ -254,14 +294,6 @@ jobs:
             wc -l official/{exports,jni} candidate/{exports,jni} missing added
             echo '~~~'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          for side in official candidate; do
-            time xz -6 -T1 -c "$side/$lib" > "$side/lib.xz"
-            recovered="$(time xz -dc "$side/lib.xz" | sha256sum)"
-            test "$recovered" = "$(sha256sum < "$side/$lib")"
-          done
-          echo "Single-library XZ (-6 -T1), published official vs rebuilt -Os. Not a matched -O3/-Os comparison or six-platform pack." | tee -a "$GITHUB_STEP_SUMMARY"
-          xz --version | head -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
-          wc -c official/lib.xz candidate/lib.xz | tee -a "$GITHUB_STEP_SUMMARY"
           head -20 missing added
           diff -u official/jni candidate/jni
           test ! -s missing
