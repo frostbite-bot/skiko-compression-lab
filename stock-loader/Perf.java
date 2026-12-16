@@ -23,7 +23,6 @@ import org.jetbrains.skia.svg.SVGDOM;
 public final class Perf {
     static volatile int sink;
     static final String[] TITLES = {"Storage terminal · office", "Pump settings · alpha β", "Search the inventory", "Network tools · Affine"};
-    static final int WARM = 60, SAMPLES = 180;
     static class Scene implements AutoCloseable {
         final FrameRecomposer recomposer;
         final ComposeScene compose;
@@ -78,12 +77,12 @@ public final class Perf {
             return Probe.sha(p);
         }
     }
-    static void timed(StringBuilder csv, String mode, int count, Runnable fn) {
-        for (int i=0; i<WARM+SAMPLES; i++) {
+    static void timed(StringBuilder csv, String mode, int count, int warm, int samples, Runnable fn) {
+        for (int i=0; i<warm+samples; i++) {
             long start = System.nanoTime();
             for (int k=0; k<count; k++) fn.run();
             long delta = System.nanoTime()-start;
-            if (i>=WARM) csv.append(mode).append(',').append(delta).append('\n');
+            if (i>=warm) csv.append(mode).append(',').append(delta).append('\n');
         }
     }
     public static void main(String[] args) throws Exception {
@@ -101,7 +100,7 @@ public final class Perf {
             var doc=Data.Companion.makeFromBytes(Probe.XML,0,Probe.XML.length); var svg=new SVGDOM(doc)) {
             final Canvas c=s.getCanvas();
             svg.setContainerSize(112,98);
-            timed(csv,"shape_layout",4,()->{
+            timed(csv,"shape_layout",32,360,600,()->{
                 int value=1;
                 for(int k=0;k<3;k++) try(var p=Probe.p(fonts,style,text,k)) {
                     value=31*value+p.getLineNumber();
@@ -110,7 +109,7 @@ public final class Perf {
                 sink=value;
             });
             results.append("shape.minibatch.check=").append(sink).append('\n');
-            timed(csv,"canvas_paint",4,()->{
+            timed(csv,"canvas_paint",4,90,180,()->{
                 // Preserve the starter transform outside the drawing fixture.
                 int save=c.save();
                 Probe.raster(c,paint,blur,svg);
@@ -118,8 +117,8 @@ public final class Perf {
             });
             results.append("canvas.frame=").append(frame(s)).append('\n');
             try(var scene=new Scene()) {
-                timed(csv,"compose_update_layout_draw",4,()->scene.draw(c));
-                Probe.req(scene.layouts.get() >= SAMPLES,"Compose did not continue to remeasure the changing title: "+scene.layouts.get());
+                timed(csv,"compose_update_layout_draw",4,360,600,()->scene.draw(c));
+                Probe.req(scene.layouts.get() >= (360+600)*4,"Compose did not continue to remeasure the changing title: "+scene.layouts.get());
                 results.append("compose.layouts=").append(scene.layouts.get()).append('\n');
                 results.append("compose.frame=").append(frame(s)).append('\n');
             }

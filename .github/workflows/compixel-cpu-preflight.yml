@@ -81,7 +81,7 @@ jobs:
           test -x "$(command -v taskset)"
           dpkg-deb -x fonts.deb pinned-fonts
           bash lab-source/stock-loader/ci.sh prepare
-      - name: Time official Skiko in randomized A/A blocks
+      - name: Time official Skiko after extended warmup in randomized A/A blocks
         run: |
           set -euo pipefail
           python3 lab-source/stock-loader/perf.py | tee -a "$GITHUB_STEP_SUMMARY"

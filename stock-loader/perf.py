@@ -21,6 +21,7 @@ ENV = {key: value for key, value in os.environ.items() if key not in (
     "CLASSPATH", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH")}
 ENV.update({"LC_ALL": "C.UTF-8", "TZ": "UTC"})
 METRICS = ("shape_layout", "canvas_paint", "compose_update_layout_draw")
+EXPECTED = {"shape_layout": 600, "canvas_paint": 180, "compose_update_layout_draw": 600}
 SWEEPS = ((.95, 5.), (.99, 10.))
 SEED = 16122026
 
@@ -39,7 +40,8 @@ def run(block, label, native, sha, jar):
     for key in ("home", "tmp", "skiko"):
         (directory / key).mkdir()
     args = ["taskset", "-c", CPUS, "env", "HOME=" + str(directory / "home"), JAVA,
-            "-XX:ActiveProcessorCount=2", "-Xmx1024m", "-Djava.awt.headless=true",
+            "-XX:ActiveProcessorCount=2", "-Xms1024m", "-Xmx1024m",
+            "-Xlog:gc=info:file=gc.log", "-Djava.awt.headless=true",
             "-Duser.language=en", "-Duser.country=US", "-Duser.home=" + str(directory / "home"),
             "-Djava.io.tmpdir=" + str(directory / "tmp"), "-Dskiko.data.path=" + str(directory / "skiko"),
             "-cp", "%s:%s:%s" % (WORK / "classes", jar, DEPS), "Perf", native, sha, ORIGINAL, str(FONTS), str(jar)]
@@ -55,7 +57,7 @@ def run(block, label, native, sha, jar):
         for row in csv.DictReader(f):
             csv_map[row["workload"]].append(int(row["ns"]))
     timer = max(1, int((directory / "timer-ns.txt").read_text().strip()))
-    assert all(len(seq) == 180 and min(seq) >= 100*timer for seq in csv_map.values()), (timer, {m:min(seq) for m,seq in csv_map.items()})
+    assert all(len(seq) == EXPECTED[m] and min(seq) >= 100*timer for m,seq in csv_map.items()), (timer, {m:min(seq) for m,seq in csv_map.items()})
     startups = {key: float(ms) for key, ms in re.findall(r"load\.(install|firstJni)\.ms=([0-9.]+)", p.stdout)}
     assert set(startups) == {"install","firstJni"}, p.stdout
     return {m: {p: quantile(seq,p) for p,_ in SWEEPS} for m,seq in csv_map.items()}, startups, (directory / "verified.txt").read_text()
