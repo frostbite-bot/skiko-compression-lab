@@ -1,0 +1,27 @@
+name: Actions smoke test
+on:
+  push:
+    paths: ['.github/workflows/actions-smoke.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compile and run a tiny C program
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -sm
+          cc --version
+          exe="$RUNNER_TEMP/skiko-actions-smoke"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -x c -o "$exe" - <<'EOF'
+          #include <stdio.h>
+          int main(void) {
+              puts("Skiko compression lab: Actions smoke test passed");
+              return 0;
+          }
+          EOF
+          test "$("$exe")" = "Skiko compression lab: Actions smoke test passed"
+          "$exe"
