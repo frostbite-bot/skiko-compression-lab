@@ -52,6 +52,34 @@ jobs:
           ./tools/skia_release/prepare_linux.sh
           gcc-10 --version; g++-10 --version; python3 --version
           python3 -c 'import argparse; assert hasattr(argparse, "BooleanOptionalAction")'
+      - name: Verify desktop JDK and Linux native SDK before building Skia
+        run: |
+          set -euo pipefail
+          apt-get install -y --no-install-recommends openjdk-21-jdk libdbus-1-dev libxrandr-dev libvulkan-dev pkg-config unzip xz-utils
+          javac -version; java -version; g++ --version
+          export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          test "$(readlink -f "$(command -v java)")" = "$JAVA_HOME/bin/java"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          for part in include/jni.h include/linux/jni_md.h include/jawt.h include/linux/jawt_md.h lib/libjawt.so; do
+            test -s "$JAVA_HOME/$part" || { echo "Missing desktop JDK component: $part"; exit 1; }
+          done
+          cat > native-sdk-check.cc <<'CPP'
+          #include <jni.h>
+          #include <jawt.h>
+          #include <jawt_md.h>
+          #include <dbus/dbus.h>
+          #include <GL/gl.h>
+          #include <X11/extensions/Xrandr.h>
+          #include <fontconfig/fontconfig.h>
+          #include <vulkan/vulkan.h>
+          extern "C" jboolean probe(JNIEnv* env, JAWT* awt) {
+              return JAWT_GetAWT(env, awt);
+          }
+          CPP
+          g++ -std=c++17 -shared -fPIC -Wl,-z,defs -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+            $(pkg-config --cflags dbus-1) native-sdk-check.cc -o native-sdk-check.so \
+            -L"$JAVA_HOME/lib" -ljawt -lGL -lX11 -lfontconfig
+          readelf -d native-sdk-check.so | grep -F 'libjawt.so'
       - name: Build Skia-owned sources with -Os and retain both GPU extensions
         working-directory: skia
         run: |
@@ -112,11 +140,9 @@ jobs:
             wc -c "${files[@]}"
             echo '~~~'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Prepare JVM toolchain and pinned Skiko
+      - name: Prepare pinned Skiko
         run: |
           set -euo pipefail
-          apt-get install -y --no-install-recommends openjdk-21-jdk-headless libdbus-1-dev libxrandr-dev libvulkan-dev pkg-config unzip xz-utils
-          javac -version; java -version; g++ --version
           git init skiko-src
           cd skiko-src
           git fetch --depth=1 https://github.com/JetBrains/skiko.git "$SKIKO"
@@ -144,11 +170,10 @@ jobs:
         working-directory: skiko-src/skiko
         run: |
           set -euo pipefail
-          export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
           skia_dir="$(realpath ../../skia)"
           test -s "$skia_dir/out/Release-linux-x64/libskia.a"
           export SKIKO_LAB_ROOT="$(pwd -P)"
-          ./gradlew --no-daemon --max-workers=2 --console=plain -I verify-local.gradle \
+          ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" --no-daemon --max-workers=2 --console=plain -I verify-local.gradle \
             -Pdeploy.version=0.156.1 -Pdeploy.release=true -Pskia.dir="$skia_dir" :skikoJvmRuntimeJarLinuxX64
           shopt -s nullglob
           artifacts=(build/libs/*-linux-x64.jar)
@@ -234,6 +259,8 @@ jobs:
             recovered="$(time xz -dc "$side/lib.xz" | sha256sum)"
             test "$recovered" = "$(sha256sum < "$side/$lib")"
           done
+          echo "Single-library XZ (-6 -T1), published official vs rebuilt -Os. Not a matched -O3/-Os comparison or six-platform pack." | tee -a "$GITHUB_STEP_SUMMARY"
+          xz --version | head -n 1 | tee -a "$GITHUB_STEP_SUMMARY"
           wc -c official/lib.xz candidate/lib.xz | tee -a "$GITHUB_STEP_SUMMARY"
           head -20 missing added
           diff -u official/jni candidate/jni
