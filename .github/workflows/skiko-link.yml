@@ -89,6 +89,10 @@ jobs:
           printf '\ndistributionSha256Sum=a3c4ba4aca8f0075688b9c5b18939fd28e8cb4357c227da5c1d9f38343791439\nnetworkTimeout=60000\n' >> gradle/wrapper/gradle-wrapper.properties
           cat > verify-local.gradle <<'GRADLE'
           gradle.taskGraph.whenReady { graph ->
+              // Init scripts are also propagated to buildSrc and included builds.
+              if (gradle.rootProject.projectDir.canonicalPath != System.getenv('SKIKO_LAB_ROOT')) {
+                  return
+              }
               def names = graph.allTasks*.name
               assert names.contains('linkJvmBindingsLinuxX64')
               assert names.contains('maybeSignLinuxX64')
@@ -103,6 +107,7 @@ jobs:
           export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
           skia_dir="$(realpath ../../skia)"
           test -s "$skia_dir/out/Release-linux-x64/libskia.a"
+          export SKIKO_LAB_ROOT="$(pwd -P)"
           ./gradlew --no-daemon --max-workers=2 --console=plain -I verify-local.gradle \
             -Pdeploy.version=0.156.1 -Pdeploy.release=true -Pskia.dir="$skia_dir" :skikoJvmRuntimeJarLinuxX64
           shopt -s nullglob
