@@ -1,0 +1,238 @@
+name: Skiko 0.156.1 Linux x64 Skia -Os candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/skia-opt-size.yml']
+
+permissions: {}
+concurrency:
+  group: skia-opt-size-linux-x64
+  cancel-in-progress: false
+
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 160
+    container: ubuntu:20.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      GIT_TERMINAL_PROMPT: '0'
+      PYTHONUNBUFFERED: '1'
+      SKIA: '6416302ae5e66d164eb51100efb06c9eee332b99'
+      SKIKO: '16bca5bed16bb926b6ae62c0a3fd937a7a159690'
+      RELEASE: m156-6416302ae5
+    steps:
+      - name: Check resources and pin sources
+        run: |
+          set -euo pipefail
+          nproc; grep MemTotal /proc/meminfo; df -h .
+          test "$(uname -m)" = x86_64
+          test "$(df -Pk . | awk 'NR==2{print $4}')" -ge 8388608
+          echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80retry
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates git curl
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/JetBrains/skiko/$SKIKO/skiko/gradle.properties" -o skiko.properties
+          grep -Fx "dependencies.skia=$RELEASE" skiko.properties
+          git init skia
+          cd skia
+          git remote add origin https://github.com/JetBrains/skia.git
+          git fetch --depth=1 origin "$SKIA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SKIA"
+          git log -1 --format='%H %s'
+          sha256sum DEPS tools/skia_release/{build.py,prepare_linux.sh,common.py}
+      - name: Prepare upstream Linux toolchain
+        working-directory: skia
+        run: |
+          set -euo pipefail
+          ./tools/skia_release/prepare_linux.sh
+          gcc-10 --version; g++-10 --version; python3 --version
+          python3 -c 'import argparse; assert hasattr(argparse, "BooleanOptionalAction")'
+      - name: Build Skia-owned sources with -Os and retain both GPU extensions
+        working-directory: skia
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/binutils-2.26/bin:$PATH"
+          export SKIA_OPT_ROOT="$PWD" SKIA_OPT_LOG="$PWD/../size-compiler-flags.tsv"
+          mkdir "$PWD/../skia-size-compiler"
+          cat > "$PWD/../skia-size-compiler/gcc-10" <<'PY'
+          #!/usr/bin/env python3
+          import os,re,sys
+          from pathlib import Path
+          exe='/usr/bin/'+Path(sys.argv[0]).name
+          args=sys.argv[1:]
+          root=Path(os.environ['SKIA_OPT_ROOT']).resolve()
+          out=root/'out'/'Release-linux-x64'
+          cwd=Path.cwd().resolve()
+          if '-c' in args and (cwd==out or out in cwd.parents):
+              opts=[i for i,a in enumerate(args) if re.fullmatch(r'-O(?:[0-9]+|fast|s|z|g)?',a)]
+              for arg in args:
+                  if arg.startswith('-') or Path(arg).suffix not in {'.c','.C','.cc','.cpp','.cxx'}: continue
+                  p=Path(arg).resolve()
+                  if root not in p.parents: continue
+                  rel=p.relative_to(root)
+                  if rel.parts[0] not in {'src','modules','third_party'}: continue
+                  before=args[opts[-1]] if opts else '(default)'
+                  if rel.parts[0] in {'src','modules'} and before=='-O3': args[opts[-1]]='-Os'
+                  after=args[opts[-1]] if opts else '(default)'
+                  with open(os.environ['SKIA_OPT_LOG'],'a') as log: log.write(f'{rel}\t{before}\t{after}\n')
+                  break
+          os.execv(exe,[exe,*args])
+          PY
+          chmod +x "$PWD/../skia-size-compiler/gcc-10"
+          ln -s gcc-10 "$PWD/../skia-size-compiler/g++-10"
+          time env PATH="$PWD/../skia-size-compiler:$PATH" python3 tools/skia_release/build.py --skia-dir . --build-type Release --gpu-as-extension --enable-graphite
+          python3 - "$SKIA_OPT_LOG" <<'PY'
+          from pathlib import Path
+          import sys
+          from collections import Counter
+          rows=[line.split('\t') for line in Path(sys.argv[1]).read_text().splitlines()]
+          changed={p for p,a,b in rows if a!=b}
+          assert len(changed)>=100 and {'src/core/SkCanvas.cpp','modules/skparagraph/src/ParagraphImpl.cpp'} <= changed
+          assert all(a=='-O3' and b=='-Os' and p.startswith(('src/','modules/')) for p,a,b in rows if a!=b)
+          assert any(p.startswith('third_party/') and a==b for p,a,b in rows)
+          print('Distinct files changed:',len(changed))
+          for k,n in sorted(Counter((p.split('/')[0],a,b) for p,a,b in rows).items()): print(n,*k)
+          PY
+          cd out/Release-linux-x64
+          cat args.gn
+          test -s libskia.a
+          test -s libskia_ganesh_ext.a
+          test -s libskia_graphite_ext.a
+          files=( *.a ); if [[ -s icudtl.dat ]]; then files+=( icudtl.dat ); fi
+          sha256sum "${files[@]}"
+          {
+            echo "### Linux x64 Skia $RELEASE | -Os candidate static build"
+            echo "Static archives (ICU data separate only if present); not linked Skiko or a six-platform compression result."
+            echo '~~~'
+            wc -c "${files[@]}"
+            echo '~~~'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prepare JVM toolchain and pinned Skiko
+        run: |
+          set -euo pipefail
+          apt-get install -y --no-install-recommends openjdk-21-jdk-headless libdbus-1-dev libxrandr-dev libvulkan-dev pkg-config unzip xz-utils
+          javac -version; java -version; g++ --version
+          git init skiko-src
+          cd skiko-src
+          git fetch --depth=1 https://github.com/JetBrains/skiko.git "$SKIKO"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SKIKO"
+          cmp ../skiko.properties skiko/gradle.properties
+          cd skiko
+          test -x tools/sealer-x64
+          grep -F 'gradle-9.5.0-all.zip' gradle/wrapper/gradle-wrapper.properties
+          printf '\ndistributionSha256Sum=a3c4ba4aca8f0075688b9c5b18939fd28e8cb4357c227da5c1d9f38343791439\nnetworkTimeout=60000\n' >> gradle/wrapper/gradle-wrapper.properties
+          cat > verify-local.gradle <<'GRADLE'
+          gradle.taskGraph.whenReady { graph ->
+              def names = graph.allTasks*.name
+              assert names.contains('linkJvmBindingsLinuxX64')
+              assert names.contains('maybeSignLinuxX64')
+              assert !names.any { it.startsWith('downloadSkia') || it.startsWith('unzipSkia') || it.startsWith('publish') }
+          }
+          GRADLE
+          df -h .
+      - name: Link, seal and package the Linux JVM native using local Skia
+        working-directory: skiko-src/skiko
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          skia_dir="$(realpath ../../skia)"
+          test -s "$skia_dir/out/Release-linux-x64/libskia.a"
+          ./gradlew --no-daemon --max-workers=2 --console=plain -I verify-local.gradle \
+            -Pdeploy.version=0.156.1 -Pdeploy.release=true -Pskia.dir="$skia_dir" :skikoJvmRuntimeJarLinuxX64
+          shopt -s nullglob
+          artifacts=(build/libs/*-linux-x64.jar)
+          test "${#artifacts[@]}" -eq 1
+          cp "${artifacts[0]}" ../../candidate.jar
+          sha256sum "${artifacts[0]}"
+          unzip -l "${artifacts[0]}"
+      - name: Compare with official runtime and test both libraries through Compixel
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          central=https://repo.maven.apache.org/maven2/org/jetbrains
+          get() {
+            curl -fsSL --retry 3 --max-time 180 "$2" -o "$1"
+            echo "$3  $1" | sha256sum -c -
+          }
+          get official.jar "$central/skiko/skiko-awt-runtime-linux-x64/0.156.1/skiko-awt-runtime-linux-x64-0.156.1.jar" 974151100edae274eef5becf21412f1fc4c0574a8af2328ef73f744c91529b30
+          get kotlin.jar "$central/kotlin/kotlin-stdlib/2.4.10/kotlin-stdlib-2.4.10.jar" 4ec0293bc3751423b203f1d8493251c57c42e73eb6377a6b8560d0974ff0a6df
+          get coroutines.jar "$central/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar" 5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd
+          get compixel.jar https://maven.wintercogs.com/releases/dev/compixel/compixel-runtime/1.4.0/compixel-runtime-1.4.0.jar 157453e9a7c4d1316ce8b7381cb35cf39724bbea9154d0cd56f8c8d902f3d18a
+          unzip -p compixel.jar META-INF/jarjar/org.jetbrains.kotlinx.atomicfu-jvm-0.28.0.jar > atomicfu.jar
+          cp=.:compixel.jar:kotlin.jar:coroutines.jar:atomicfu.jar
+          cat > Smoke.java <<'JAVA'
+          import androidx.compose.ui.graphics.SkiaGraphicsContext;
+          import androidx.compose.ui.platform.ComposeUiSkikoRuntime_nonAndroidKt;
+          import org.jetbrains.skia.Surface;
+          import org.jetbrains.skia.EncodedImageFormat;
+          import org.jetbrains.skia.Paint;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import javax.imageio.ImageIO;
+          import java.io.ByteArrayInputStream;
+          public class Smoke {
+              public static void main(String[] args) throws Exception {
+                  ImageIO.setUseCache(false);
+                  ComposeUiSkikoRuntime_nonAndroidKt.registerSkikoComposeImplementation();
+                  try (var ctx = new SkiaGraphicsContext(false, true);
+                       var surface = Surface.Companion.makeRasterN32Premul(32, 24);
+                       var paint = new Paint()) {
+                      var lib = Path.of(System.getProperty("skiko.library.path"), "libskiko-linux-x64.so").toRealPath();
+                      if (!Files.readString(Path.of("/proc/self/maps")).contains(lib.toString()))
+                          throw new AssertionError("Wrong native library");
+                      paint.setColor(0xff00cc77);
+                      surface.getCanvas().clear(0xff112233).drawRect(3, 2, 25, 15, paint);
+                      try (var image = surface.makeImageSnapshot();
+                           var data = image.encodeToData(EncodedImageFormat.PNG, 100, 6)) {
+                          var decoded = ImageIO.read(new ByteArrayInputStream(data.getBytes()));
+                          if (decoded.getWidth()!=32 || decoded.getHeight()!=24) throw new AssertionError();
+                          for (int y=0; y<24; ++y) for (int x=0; x<32; ++x)
+                              if (decoded.getRGB(x,y) != (x>=3 && x<25 && y>=2 && y<15 ? 0xff00cc77 : 0xff112233))
+                                  throw new AssertionError("Wrong pixel at " + x + "," + y);
+                          System.out.println("PASS: Compixel Compose graphics context, native mapping, raster and 768 decoded PNG pixels");
+                      }
+                  }
+              }
+          }
+          JAVA
+          javac -proc:none -cp "$cp" Smoke.java
+          lib=libskiko-linux-x64.so
+          for side in official candidate; do
+            mkdir "$side"
+            unzip -p "$side.jar" "$lib" > "$side/$lib"
+            echo "$(unzip -p "$side.jar" "$lib.sha256")  $side/$lib" | sha256sum -c -
+            sha256sum "$side/$lib"
+            nm -D --defined-only --format=posix "$side/$lib" | awk '{print $1}' | sort -u > "$side/exports"
+            grep -E '^(Java_|JNI_)' "$side/exports" > "$side/jni"
+            readelf -d "$side/$lib" | grep -E 'NEEDED|SONAME'
+            timeout 60s java -Djava.awt.headless=true -Dskiko.library.path="$PWD/$side" -cp "$cp" Smoke
+          done
+          comm -23 official/exports candidate/exports > missing
+          comm -13 official/exports candidate/exports > added
+          {
+            echo '### Skiko 0.156.1 Linux x64 | both Compixel raster probes passed'
+            echo 'Byte counts and dynamic export names, not ABI or full game certification.'
+            echo '~~~'
+            wc -c official.jar candidate.jar */libskiko-linux-x64.so
+            sha256sum */libskiko-linux-x64.so
+            wc -l official/{exports,jni} candidate/{exports,jni} missing added
+            echo '~~~'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          for side in official candidate; do
+            time xz -6 -T1 -c "$side/$lib" > "$side/lib.xz"
+            recovered="$(time xz -dc "$side/lib.xz" | sha256sum)"
+            test "$recovered" = "$(sha256sum < "$side/$lib")"
+          done
+          wc -c official/lib.xz candidate/lib.xz | tee -a "$GITHUB_STEP_SUMMARY"
+          head -20 missing added
+          diff -u official/jni candidate/jni
+          test ! -s missing
+      - name: Disk usage
+        if: always()
+        run: df -h .
