@@ -14,7 +14,9 @@ jobs:
   reference:
     runs-on: ubuntu-24.04
     timeout-minutes: 160
-    container: ubuntu:20.04
+    # Docker Official Images mirror; identical OCI index to successful Docker Hub run 49890580018.
+    # Index 8feb4d8c… selected this linux/amd64 manifest, config b7bab04f… and layer 13b7e930….
+    container: public.ecr.aws/docker/library/ubuntu@sha256:c664f8f86ed5a386b0a340d981b8f81714e21a8b9c73f658c4bea56aa179d54a
     defaults:
       run:
         shell: bash
