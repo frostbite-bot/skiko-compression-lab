@@ -104,16 +104,32 @@ jobs:
           get_central() {
             local output="$1" path="$2" expected="$3"
             fetch_exact "$output" "$expected" \
-              "https://repo.maven.apache.org/maven2/org/jetbrains/$path" \
-              "https://cache-redirector.jetbrains.com/repo.maven.apache.org/maven2/org/jetbrains/$path" \
-              "https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/$path"
+              "https://repo.maven.apache.org/maven2/org/$path" \
+              "https://cache-redirector.jetbrains.com/repo.maven.apache.org/maven2/org/$path" \
+              "https://maven-central.storage-download.googleapis.com/maven2/org/$path"
           }
-          get_central official.jar "skiko/skiko-awt-runtime-linux-x64/0.156.1/skiko-awt-runtime-linux-x64-0.156.1.jar" 974151100edae274eef5becf21412f1fc4c0574a8af2328ef73f744c91529b30
-          get_central kotlin.jar "kotlin/kotlin-stdlib/2.4.10/kotlin-stdlib-2.4.10.jar" 4ec0293bc3751423b203f1d8493251c57c42e73eb6377a6b8560d0974ff0a6df
-          get_central coroutines.jar "kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar" 5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd
+          get_central official.jar "jetbrains/skiko/skiko-awt-runtime-linux-x64/0.156.1/skiko-awt-runtime-linux-x64-0.156.1.jar" 974151100edae274eef5becf21412f1fc4c0574a8af2328ef73f744c91529b30
+          get_central kotlin.jar "jetbrains/kotlin/kotlin-stdlib/2.4.10/kotlin-stdlib-2.4.10.jar" 4ec0293bc3751423b203f1d8493251c57c42e73eb6377a6b8560d0974ff0a6df
+          get_central coroutines.jar "jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar" 5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd
           fetch_exact compixel.jar 157453e9a7c4d1316ce8b7381cb35cf39724bbea9154d0cd56f8c8d902f3d18a https://maven.wintercogs.com/releases/dev/compixel/compixel-runtime/1.4.0/compixel-runtime-1.4.0.jar
           unzip -p compixel.jar META-INF/jarjar/org.jetbrains.kotlinx.atomicfu-jvm-0.28.0.jar > atomicfu.jar
           test -s atomicfu.jar
+          get_central ecj.jar "eclipse/jdt/ecj/3.40.0/ecj-3.40.0.jar" 05cc22a24e7982970f63a405fc6c820bc80b806f27f3c5a6236fc475f8f7152b
+          get_central xz-java.jar "tukaani/xz/1.10/xz-1.10.jar" 95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888
+          fetch_exact SkikoNatives.java 4887600d7be153ab7cd1acfc3939e34f427bc3ede0861a1ded91c35ed900a936 \
+            https://raw.githubusercontent.com/Frostbite-time/CompixelUI/e2689f596a4a80a2c2763b33a07c8ae88205d225/module/platform/src/main/java/dev/compixel/platform/internal/SkikoNatives.java
+          fetch_exact fonts.deb 58f4f0bb6720f919f92096b3508e1412a0f1544424ade6c5b5bf1eb694dd64ba \
+            https://deb.debian.org/debian/pool/main/f/fonts-noto/fonts-noto-core_20201225-1_all.deb
+      - name: Preflight original Compixel loader and Compose before compiling Skia
+        run: |
+          set -euo pipefail
+          git init lab-source
+          git -C lab-source fetch --depth=1 https://github.com/frostbite-bot/skiko-compression-lab.git "$GITHUB_SHA"
+          git -C lab-source checkout --detach FETCH_HEAD
+          test "$(git -C lab-source rev-parse HEAD)" = "$GITHUB_SHA"
+          test -x "$(command -v taskset)"
+          dpkg-deb -x fonts.deb pinned-fonts
+          bash lab-source/stock-loader/ci.sh prepare
       - name: Build Skia-owned sources with -Os and retain both GPU extensions
         working-directory: skia
         run: |
@@ -297,6 +313,8 @@ jobs:
           head -20 missing added
           diff -u official/jni candidate/jni
           test ! -s missing
+      - name: Compare stock loader and headless Compose using the actual candidate
+        run: bash lab-source/stock-loader/ci.sh compare candidate/libskiko-linux-x64.so
       - name: Disk usage
         if: always()
         run: df -h .
